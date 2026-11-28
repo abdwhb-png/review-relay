@@ -174,6 +174,7 @@ export function composeNativeSettings(providerEnv, env = process.env) {
     const analysisModel = env.REVIEWRELAY_ANALYSIS_MODEL;
     const analysisEffort = env.REVIEWRELAY_ANALYSIS_EFFORT;
     const synthesisEffort = env.REVIEWRELAY_SYNTHESIS_EFFORT;
+    const synthesisModel = env.REVIEWRELAY_SYNTHESIS_MODEL;
     const fallbackModel = env.REVIEWRELAY_OPENROUTER_FALLBACK_MODEL;
     const additions = {};
     const add = (engine, key, value) => {
@@ -213,6 +214,12 @@ export function composeNativeSettings(providerEnv, env = process.env) {
                 },
             };
         addFallback('opencode', 'OPENCODE_CONFIG_CONTENT', JSON.stringify(config));
+    }
+    if (synthesisModel) {
+        const separator = synthesisModel.indexOf('/');
+        const modelId = separator === -1 ? synthesisModel : synthesisModel.slice(separator + 1);
+        add('pr-agent', 'CONFIG__MODEL', synthesisModel);
+        add('pr-agent', 'CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS', JSON.stringify([modelId]));
     }
     if (synthesisEffort) {
         add('pr-agent', 'CONFIG__REASONING_EFFORT', synthesisEffort);

@@ -959,6 +959,11 @@ await test('no REVIEWRELAY variable leaves provider-env untouched', () => {
     assert.equal(Object.hasOwn(composed['pr-agent'], 'CONFIG__REASONING_EFFORT'), false);
     assert.equal(Object.hasOwn(composed.fallback.opencode, 'OPENCODE_CONFIG_CONTENT'), false);
     assert.equal(Object.hasOwn(composed.fallback['pr-agent'], 'CONFIG__MODEL'), false);
+    assert.equal(Object.hasOwn(composed['pr-agent'], 'CONFIG__MODEL'), false);
+    assert.equal(
+        Object.hasOwn(composed['pr-agent'], 'CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS'),
+        false,
+    );
 });
 
 await test('REVIEWRELAY variables add only configured settings and provider-env keeps priority', () => {
@@ -1012,6 +1017,48 @@ await test('a full analysis model id selects its provider and keeps slash-separa
         'medium',
     );
     assert.equal(Object.hasOwn(config.provider, 'opencode-go'), false);
+});
+
+await test('REVIEWRELAY_SYNTHESIS_MODEL sets the primary PR-Agent model and reasoning id', () => {
+    const composed = composeNativeSettings(nativeCredentials(), {
+        REVIEWRELAY_SYNTHESIS_MODEL: 'openai/deepseek-v4.1-flash',
+    });
+    assert.equal(composed['pr-agent'].CONFIG__MODEL, 'openai/deepseek-v4.1-flash');
+    assert.deepEqual(JSON.parse(composed['pr-agent'].CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS), [
+        'deepseek-v4.1-flash',
+    ]);
+    assert.equal(composed['pr-agent'].OPENAI__KEY, 'primary-secret');
+});
+
+await test('a multi-slash synthesis model keeps the full id and derives the reasoning id', () => {
+    const composed = composeNativeSettings(nativeCredentials(), {
+        REVIEWRELAY_SYNTHESIS_MODEL: 'openrouter/anthropic/claude-3-5-sonnet',
+    });
+    assert.equal(composed['pr-agent'].CONFIG__MODEL, 'openrouter/anthropic/claude-3-5-sonnet');
+    assert.deepEqual(JSON.parse(composed['pr-agent'].CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS), [
+        'anthropic/claude-3-5-sonnet',
+    ]);
+});
+
+await test('a caller CONFIG__MODEL wins over REVIEWRELAY_SYNTHESIS_MODEL', () => {
+    const credentials = nativeCredentials();
+    credentials['pr-agent'].CONFIG__MODEL = 'openai/caller-model';
+    const composed = composeNativeSettings(credentials, {
+        REVIEWRELAY_SYNTHESIS_MODEL: 'openai/variable-model',
+    });
+    assert.equal(composed['pr-agent'].CONFIG__MODEL, 'openai/caller-model');
+});
+
+await test('REVIEWRELAY_SYNTHESIS_MODEL reaches PR-Agent synthesis', (t) => {
+    const { run, read, outputs } = reviewFixture(t);
+    const settings = { REVIEWRELAY_SYNTHESIS_MODEL: 'openai/gpt-6.2-sol' };
+    const analyzed = run('analyze', settings);
+    assert.equal(analyzed.status, 0, analyzed.stderr);
+    const result = run('synthesize', { OPENCODE_REPORT_DIR: outputs().reports, ...settings });
+    assert.equal(result.status, 0, result.stderr);
+    const env = JSON.parse(read('native-env'));
+    assert.equal(env.CONFIG__MODEL, 'openai/gpt-6.2-sol');
+    assert.deepEqual(JSON.parse(env.CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS), ['gpt-6.2-sol']);
 });
 
 await test('REVIEWRELAY variables reach the native invocation', (t) => {
@@ -1069,6 +1116,7 @@ await test('the reusable workflow keeps provider-env credentials and exposes REV
     for (const name of [
         'REVIEWRELAY_ANALYSIS_MODEL',
         'REVIEWRELAY_ANALYSIS_EFFORT',
+        'REVIEWRELAY_SYNTHESIS_MODEL',
         'REVIEWRELAY_SYNTHESIS_EFFORT',
         'REVIEWRELAY_OPENROUTER_FALLBACK_MODEL',
         'REVIEWRELAY_FALLBACK_ENABLED',
