@@ -963,7 +963,7 @@ await test('no REVIEWRELAY variable leaves provider-env untouched', () => {
 
 await test('REVIEWRELAY variables add only configured settings and provider-env keeps priority', () => {
     const custom = composeNativeSettings(nativeCredentials(), {
-        REVIEWRELAY_ANALYSIS_MODEL: 'deepseek-v4.2-pro',
+        REVIEWRELAY_ANALYSIS_MODEL: 'opencode-go/deepseek-v4.2-pro',
         REVIEWRELAY_ANALYSIS_EFFORT: 'medium',
         REVIEWRELAY_SYNTHESIS_EFFORT: 'low',
         REVIEWRELAY_OPENROUTER_FALLBACK_MODEL: 'deepseek/deepseek-v4.2-pro',
@@ -1000,10 +1000,24 @@ await test('REVIEWRELAY variables add only configured settings and provider-env 
     assert.equal(JSON.parse(merged.opencode.OPENCODE_CONFIG_CONTENT).model, 'caller/model');
 });
 
+await test('a full analysis model id selects its provider and keeps slash-separated model ids', () => {
+    const composed = composeNativeSettings(nativeCredentials(), {
+        REVIEWRELAY_ANALYSIS_MODEL: 'openrouter/anthropic/claude-3-5-sonnet',
+        REVIEWRELAY_ANALYSIS_EFFORT: 'medium',
+    });
+    const config = JSON.parse(composed.opencode.OPENCODE_CONFIG_CONTENT);
+    assert.equal(config.model, 'openrouter/anthropic/claude-3-5-sonnet');
+    assert.equal(
+        config.provider.openrouter.models['anthropic/claude-3-5-sonnet'].options.reasoningEffort,
+        'medium',
+    );
+    assert.equal(Object.hasOwn(config.provider, 'opencode-go'), false);
+});
+
 await test('REVIEWRELAY variables reach the native invocation', (t) => {
     const { run, read } = reviewFixture(t);
     const result = run('analyze', {
-        REVIEWRELAY_ANALYSIS_MODEL: 'deepseek-v4.2-pro',
+        REVIEWRELAY_ANALYSIS_MODEL: 'opencode-go/deepseek-v4.2-pro',
         REVIEWRELAY_ANALYSIS_EFFORT: 'medium',
         REVIEWRELAY_SYNTHESIS_EFFORT: 'low',
     });

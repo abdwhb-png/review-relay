@@ -187,12 +187,16 @@ export function composeNativeSettings(providerEnv, env = process.env) {
     };
 
     if (analysisModel || analysisEffort) {
-        const modelId = analysisModel || openCodeDefaults().model.split('/')[1];
+        const fullModel = analysisModel || openCodeDefaults().model;
+        const separator = fullModel.indexOf('/');
+        const profileProvider = openCodeDefaults().model.split('/')[0];
+        const provider = separator === -1 ? profileProvider : fullModel.slice(0, separator);
+        const modelId = separator === -1 ? fullModel : fullModel.slice(separator + 1);
         const config = {};
-        if (analysisModel) config.model = `opencode-go/${analysisModel}`;
+        if (analysisModel) config.model = fullModel;
         if (analysisEffort)
             config.provider = {
-                'opencode-go': {
+                [provider]: {
                     models: { [modelId]: { options: { reasoningEffort: analysisEffort } } },
                 },
             };
