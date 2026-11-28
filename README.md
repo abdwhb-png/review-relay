@@ -10,7 +10,9 @@ Copy [skills/review-relay](skills/review-relay/SKILL.md) into your agent's proje
 
 ## Adopt the complete workflow
 
-Copy [the caller workflow](examples/workflow.yml), replace `REVIEWRELAY_SHA` with the reviewed ReviewRelay commit, and configure your provider credentials as Actions secrets (`OPENCODE_GO_API_KEY` for the primary Go provider and `OPENROUTER_API_KEY` for the fallback). Model and reasoning effort are repository variables (see [Model and reasoning effort](#model-and-reasoning-effort)); the reusable workflow composes them, so the consumer workflow only maps credential secrets into `provider-env` and contains no model or effort JSON. The caller needs `contents: read`, `actions: read`, `checks: write`, and `pull-requests: write`; the supplied workflow narrows permissions for each job. Enable access to this public action and reusable workflow in the consumer's Actions policy.
+Copy [the caller workflow](examples/workflow.yml) and replace `REVIEWRELAY_SHA` with the reviewed ReviewRelay commit. Configure `OPENCODE_GO_API_KEY` and `OPENROUTER_API_KEY` as Actions secrets. Model and reasoning effort are repository variables (see [Select the model and effort](#select-the-model-and-effort)); the consumer workflow only maps credential secrets into `provider-env` and contains no model or effort JSON.
+
+The caller needs `contents: read`, `actions: read`, `checks: write`, and `pull-requests: write`; the supplied workflow narrows permissions for each job. Enable access to this public action and reusable workflow in the consumer's Actions policy.
 
 The workflow accepts standalone `/review` and `/improve` comments from users with current write, maintain, or admin permission, and manual dispatch with a `pull_request` input from the default branch. Automatic review is off by default. Pull requests must be open, internal to the consumer repository, and target its default branch or an explicitly configured target. They must be ready by default; the orchestration settings below can explicitly permit manual draft reviews. Fork review is outside v1.
 
@@ -73,30 +75,38 @@ With custom lists the supplied workflow prefilters slash-prefixed comments, then
 
 ## Configure the native engines
 
-Keep OpenCode JSON/JSONC and PR-Agent TOML in their native formats. The bundled profiles preserve the initial Go / DeepSeek V4.1 Flash / high behavior, including its existing timeout and token settings, as overridable defaults. Models, endpoints, effort, budgets, instructions, presentation, and supported provider credentials remain native settings. ReviewRelay has no renamed model or budget catalog. Native PR-Agent presentation settings, including `config.output_run_details`, are preserved from its complete dry-run Markdown through isolated publication.
+OpenCode JSON/JSONC and PR-Agent TOML stay in their native formats. The bundled profiles are overridable defaults, not a renamed model or budget catalog. Native PR-Agent presentation settings, including `config.output_run_details`, survive the complete dry-run Markdown through isolated publication.
+
+### Native configuration sources
 
 OpenCode receives the bundled profile as global defaults, the trusted project's configuration and configuration directories, and native inline invocation settings. PR-Agent receives a bundled native host profile, the frozen repository settings, and native environment overrides through its own loader. `PR_AGENT_EXTRA_CONFIG_URL` may select a repository-relative trusted TOML file instead of the bundled host profile; this replaces that host-default layer, after which normal repository settings still apply. `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR` must also be canonical repository-relative paths. Remote or host instruction sources, moving cross-repository settings repositories, and sibling-repository instruction context are rejected.
 
-The pinned OpenCode 2.2.6 default-model resolver can omit a variant supplied through a global `model#variant` declaration. The bundled profiles and [native project example](examples/opencode.jsonc) therefore use native per-model settings for reasoning levels; tests verify the actual model request parameters. See the [pinned native resolver](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/model-resolver.ts#L524). Model selection remains native and configurable.
+For another primary provider, select its model and connection settings in the native configuration and supply that provider's native credential variables. For invocation overrides, OpenCode accepts `OPENCODE_CONFIG_CONTENT` as a JSON object serialized into a string; PR-Agent accepts its native `SECTION__KEY` environment names. The engines retain their own merge and list semantics.
 
-### Model and reasoning effort
+The pinned OpenCode 2.2.6 default-model resolver can omit a variant supplied through a global `model#variant` declaration. The bundled profiles and [native project example](examples/opencode.jsonc) therefore use native per-model settings for reasoning levels; tests verify the actual model request parameters. See the [pinned native resolver](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/model-resolver.ts#L524).
 
-The reusable workflow reads repository variables and adds the corresponding native settings to the `provider-env` secret. Consumer workflows contain no model or effort JSON. A variable that is not set injects nothing: the project's own OpenCode JSON/JSONC and PR-Agent TOML, and the bundled profiles, remain in control.
+### Select the model and effort
 
-| Variable                                | Bundled profile value               | Meaning                                                         |
+The reusable workflow adds native settings to `provider-env` only for variables that are set. An unset variable leaves the trusted project's native files and the bundled profiles in control. Consumer workflows contain no model or effort JSON.
+
+| Variable                                | Bundled value                       | Meaning                                                         |
 | --------------------------------------- | ----------------------------------- | --------------------------------------------------------------- |
-| `REVIEWRELAY_ANALYSIS_MODEL`            | `opencode-go/deepseek-v4.1-flash`   | Full native model id `provider/model`; any provider works.      |
+| `REVIEWRELAY_ANALYSIS_MODEL`            | `opencode-go/deepseek-v4.1-flash`   | Full native `provider/model` id for OpenCode analysis.          |
 | `REVIEWRELAY_ANALYSIS_EFFORT`           | `high`                              | OpenCode reasoning effort, primary and fallback routes.         |
 | `REVIEWRELAY_SYNTHESIS_EFFORT`          | `high`                              | PR-Agent reasoning effort, primary and fallback routes.         |
 | `REVIEWRELAY_OPENROUTER_FALLBACK_MODEL` | `deepseek/deepseek-v4.1-flash-1017` | OpenRouter fallback model for both engines.                     |
 | `REVIEWRELAY_FALLBACK_ENABLED`          | unset                               | Sets `manualFallback`, including `false` over a trusted config. |
-| `REVIEWRELAY_EXCLUDE_GLOBS`             | `[]`                                | JSON globs excluded from the primary diff via `overrides`.      |
+| `REVIEWRELAY_EXCLUDE_GLOBS`             | `[]`                                | Caller `overrides` only; excluded primary-diff globs.           |
 
-`REVIEWRELAY_ANALYSIS_MODEL` takes the full native `provider/model` id; the engine derives the provider from the first slash, so the analysis route can use any provider. A short id without a slash keeps the bundled profile's provider. It selects the OpenCode analysis model only; the primary PR-Agent synthesis model stays in the bundled host profile. `REVIEWRELAY_EXCLUDE_GLOBS` is applied through the caller's `overrides`, as shown in the [caller example](examples/workflow.yml). Change these in the consumer's repository variables, not the workflow file. Other native settings such as timeouts, budgets, presentation and instructions remain in the project's native configuration files.
+`REVIEWRELAY_ANALYSIS_MODEL` derives the provider from the first slash, so any provider can serve analysis; a short id without a slash keeps the bundled profile's provider. It does not change the primary PR-Agent synthesis model, which stays in the bundled host profile. The fallback identifier feeds both engines in the fallback route. Set these in the consumer's repository variables, not in the workflow file.
 
-Pass credentials through the `provider-env` secret. Its `opencode` and `pr-agent` objects map native environment names to string values. An optional `fallback` object has the same two engine objects, isolating fallback credentials from the primary route. The reusable workflow adds settings only for variables that are set; a value already present in `provider-env` wins over an injected setting. Direct action callers pass the complete `provider-env` themselves. The default fallback profiles use OpenRouter. Runtime/launcher variables, GitHub identity, and publication controls are reserved. OpenAI-compatible transport receives a stable consumer/PR conversation header by default through the native `OPENAI_CUSTOM_HEADERS` setting; callers can replace it using that native environment variable.
+`REVIEWRELAY_EXCLUDE_GLOBS` is not injected by the reusable workflow: the caller passes it through `overrides`, as shown in the [caller example](examples/workflow.yml). Timeouts, budgets, presentation and instructions remain in the project's native configuration files.
 
-The caller supplies only credential keys in `provider-env`, for example:
+### Credentials and provider-env
+
+Pass credentials through the `provider-env` secret. Its `opencode` and `pr-agent` objects map native environment names to string values; an optional `fallback` object isolates fallback credentials. Runtime/launcher variables, GitHub identity, and publication controls are reserved. OpenAI-compatible transport receives a stable consumer/PR conversation header by default through the native `OPENAI_CUSTOM_HEADERS` setting; callers can replace it using that native environment variable.
+
+A value already present in `provider-env` wins over an injected setting. Direct action callers pass the complete `provider-env` themselves; reusable workflow callers supply only credentials:
 
 ```json
 {
@@ -109,7 +119,9 @@ The caller supplies only credential keys in `provider-env`, for example:
 }
 ```
 
-For another primary provider, select its model and connection settings in the native configuration and supply that provider's native credential variables. For invocation overrides, OpenCode accepts `OPENCODE_CONFIG_CONTENT` as a JSON object serialized into a string; PR-Agent accepts its native `SECTION__KEY` environment names. The engines retain their own merge and list semantics. Configuration fingerprints include native noncredential overrides, so changing a token budget invalidates reuse while rotating a credential does not.
+Configuration fingerprints include native noncredential overrides, so changing a token budget invalidates reuse while rotating a credential does not.
+
+### Safety constraints
 
 ReviewRelay owns the safety constraints: frozen revisions, inspection-only OpenCode permissions, repository context from the frozen base, generation without native publication, explicit failure propagation, and coordinated fallback. Do not enable `config.publish_output`, native `fallback_models`, or `config.repo_context_from_default_branch` in PR-Agent files; conflicting settings fail. When the default `.pr_agent.toml` is absent at the frozen base, native repository-settings loading is disabled to prevent its fallback to a moving default branch. Include the selected repository TOML when opting into native per-directory settings. Executable OpenCode extensions, MCP configuration, and custom SDK package declarations are outside the inspection sandbox; use the pinned runtime's built-in providers and declarative settings.
 
