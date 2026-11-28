@@ -93,12 +93,13 @@ The reusable workflow adds native settings to `provider-env` only for variables 
 | --------------------------------------- | ----------------------------------- | --------------------------------------------------------------- |
 | `REVIEWRELAY_ANALYSIS_MODEL`            | `opencode-go/deepseek-v4.1-flash`   | Full native `provider/model` id for OpenCode analysis.          |
 | `REVIEWRELAY_ANALYSIS_EFFORT`           | `high`                              | OpenCode reasoning effort, primary and fallback routes.         |
+| `REVIEWRELAY_SYNTHESIS_MODEL`           | `openai/deepseek-v4.1-flash`        | Full native `provider/model` id for primary PR-Agent synthesis. |
 | `REVIEWRELAY_SYNTHESIS_EFFORT`          | `high`                              | PR-Agent reasoning effort, primary and fallback routes.         |
 | `REVIEWRELAY_OPENROUTER_FALLBACK_MODEL` | `deepseek/deepseek-v4.1-flash-1017` | OpenRouter fallback model for both engines.                     |
 | `REVIEWRELAY_FALLBACK_ENABLED`          | unset                               | Sets `manualFallback`, including `false` over a trusted config. |
 | `REVIEWRELAY_EXCLUDE_GLOBS`             | `[]`                                | Caller `overrides` only; excluded primary-diff globs.           |
 
-`REVIEWRELAY_ANALYSIS_MODEL` derives the provider from the first slash, so any provider can serve analysis; a short id without a slash keeps the bundled profile's provider. It does not change the primary PR-Agent synthesis model, which stays in the bundled host profile. The fallback identifier feeds both engines in the fallback route. Set these in the consumer's repository variables, not in the workflow file.
+`REVIEWRELAY_ANALYSIS_MODEL` derives the provider from the first slash, so any provider can serve analysis; a short id without a slash keeps the bundled profile's provider. `REVIEWRELAY_SYNTHESIS_MODEL` takes the full `provider/model` id unchanged for primary PR-Agent synthesis and keeps its post-slash id in `additional_reasoning_effort_models`. The two variables are independent: changing one does not change the other engine, and neither changes the OpenRouter fallback identifier. Set them in the consumer's repository variables, not in the workflow file.
 
 `REVIEWRELAY_EXCLUDE_GLOBS` is not injected by the reusable workflow: the caller passes it through `overrides`, as shown in the [caller example](examples/workflow.yml). Timeouts, budgets, presentation and instructions remain in the project's native configuration files.
 
