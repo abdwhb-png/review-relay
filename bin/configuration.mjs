@@ -16,6 +16,7 @@ const defaults = {
     excludeGlobs: [],
     retentionDays: 0,
     instructionSources: [],
+    reviewMission: '',
 };
 
 export function commentCommands(env = process.env) {
@@ -280,9 +281,10 @@ export function loadConfiguration(env = process.env) {
     if (env.REVIEW_CONFIG_PATH && path !== '.reviewrelay.json' && !files.has(path))
         throw new Error('Configured file is missing at the trusted revision.');
     let config;
+    let overrides;
     try {
         const project = files.has(path) ? JSON.parse(readTrusted(ref, path)) : {};
-        const overrides = JSON.parse(env.REVIEW_OVERRIDES || '{}');
+        overrides = JSON.parse(env.REVIEW_OVERRIDES || '{}');
         for (const layer of [project, overrides]) {
             if (!layer || Array.isArray(layer) || typeof layer !== 'object')
                 throw new Error('Expected an object.');
@@ -291,6 +293,8 @@ export function loadConfiguration(env = process.env) {
     } catch {
         throw new Error('Invalid ReviewRelay JSON configuration.');
     }
+    if (Object.hasOwn(overrides, 'reviewMission'))
+        throw new Error('reviewMission must come from the trusted configuration file.');
     if (env.REVIEWRELAY_FALLBACK_ENABLED === 'true' || env.REVIEWRELAY_FALLBACK_ENABLED === 'false')
         config.manualFallback = env.REVIEWRELAY_FALLBACK_ENABLED === 'true';
     if (
@@ -314,7 +318,13 @@ export function loadConfiguration(env = process.env) {
         !Array.isArray(config.instructionSources) ||
         config.instructionSources.some((source) => !repositoryPath(source)) ||
         !Array.isArray(config.excludeGlobs) ||
-        config.excludeGlobs.some((glob) => typeof glob !== 'string')
+        config.excludeGlobs.some((glob) => typeof glob !== 'string') ||
+        typeof config.reviewMission !== 'string' ||
+        config.reviewMission.length > 2000 ||
+        [...config.reviewMission].some((character) => {
+            const code = character.codePointAt(0);
+            return code !== 0x0a && (code < 0x20 || code === 0x7f);
+        })
     )
         throw new Error('Invalid ReviewRelay configuration settings.');
     reviewIdentity(config.reviewId, env);

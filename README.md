@@ -37,6 +37,27 @@ The workflow calls `$/action`, so its action and engine resolve to the same comm
 | `excludeGlobs`           | `[]`                      | Repository-relative Git globs excluded from the primary diff. `!` rules keep matches regardless of order. Excluded source remains supporting context. |
 | `retentionDays`          | `0`                       | Artifact retention; zero uses the consumer repository policy. GitHub enforces its retention bounds.                                                   |
 | `instructionSources`     | `[]`                      | Repository-relative files or globs to supply as trusted instructions. Each configured source must match a regular tracked file.                       |
+| `reviewMission`          | `''`                      | What merits a finding, replacing the generic search instruction in both engines; trusted file only.                                                   |
+
+### Review mission
+
+A named stream can specialize what counts as a finding through `reviewMission`, a short string in its trusted orchestration file. When set, it replaces the generic instruction that asks OpenCode to find defects in the diff and the generic selection clause in PR-Agent guidance. The diff framing, evidence verification, untrusted-data protection, report format and the prohibition on claiming test execution are kept unchanged. Both engines receive the same mission; neither receives two competing selection rules. Without a mission, both prompts are byte-identical to the default behavior.
+
+`reviewMission` must be a string of at most 2000 characters without control characters other than newline. It may only come from the file at the frozen base: supplying it through the caller's `overrides` fails before inference, so the mission stays versioned with the documents it cites. A non-empty mission is part of the configuration fingerprint; changing it invalidates a previously archived analysis and requires a new request. An empty mission is treated as absent, including in that fingerprint.
+
+Example specialized file:
+
+```json
+{
+    "schemaVersion": 1,
+    "reviewId": "vision",
+    "reviewMission": "Report only deviations from STRATEGY.md with the required citation. Exclude ordinary code defects.",
+    "includeAnalysisReport": false,
+    "instructionSources": ["STRATEGY.md", "vision-mission.md"]
+}
+```
+
+`includeAnalysisReport: false` keeps the raw OpenCode report out of the published review; the mission does not guarantee the annex's content if the report is re-enabled. See [the design record](docs/brainstorming/2026-11-30-review-mission-scoping.md) for the accepted contract and alternatives.
 
 Orchestration precedence is defaults, then the file at the frozen base, then the caller's `overrides` JSON object. Source selection is explicit: for example, `"instructionSources": ["CLAUDE.md", "policy/**/*.md"]`. Shared sources are supplied through native instruction/context settings without duplicate text injection; native engine-specific sources retain their own scope. No instruction filename or per-project skill inventory is required. Standard native discovery remains available; ReviewRelay does not assume automatic `CLAUDE.md` discovery in the pinned OpenCode runtime. Native OpenCode instruction globs also select trusted base files, including protection against new head files matching those globs.
 

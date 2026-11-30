@@ -59,8 +59,10 @@ export function configurationDigest(config) {
         instructionPaths: _instructionPaths,
         instructionPatterns: _instructionPatterns,
         providerEnv,
+        reviewMission,
         ...orchestration
     } = config;
+    if (reviewMission) orchestration.reviewMission = reviewMission;
     function withoutCredentials(value, key) {
         value = nativeValue(value, key);
         if (Array.isArray(value)) return value.map(withoutCredentials);
