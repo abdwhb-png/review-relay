@@ -54,7 +54,7 @@ For multiple streams, preserve each stable reviewId and select its trusted nativ
 
 ### Keep the review focused and measurable
 
-Avoid paying for two differently scoped reviews. Define the intended findings and exclusions in trusted project instructions and ensure both native engines receive that mission. A reviewId isolates history and sessions; it does not specialize the analysis. PR-Agent extra_instructions alone does not constrain OpenCode. Use the selected version's native instruction and context mechanisms, then inspect the archived OpenCode report to confirm its actual scope before enabling automatic runs.
+Avoid paying for two differently scoped reviews. Set `reviewMission` in the stream's trusted orchestration file to define what merits a finding in both native engines; keep `reviewId` for stream identity only. `reviewMission` cannot come from caller overrides, and changing it invalidates an archived analysis. PR-Agent extra_instructions alone does not constrain OpenCode. Use the selected version's native instruction and context mechanisms alongside the mission, then inspect the archived OpenCode report to confirm its actual scope before enabling automatic runs. Keep `includeAnalysisReport: false` when the raw annex must not appear in the published review.
 
 Choose exclusions from the review's responsibility, preserving supporting source and relevant cross-file changes. excludeGlobs filters the primary diff; excluded files can remain inspection context, and checkout size does not necessarily shrink. Keep specialized and general streams distinct rather than running duplicate general reviews under different names.
 

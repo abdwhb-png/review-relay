@@ -3,5 +3,7 @@
     "autoReview": true,
     "analysisResumeMode": "full",
     "prAgentConfigPath": ".pr_agent.localization.toml",
-    "instructionSources": ["docs/localization.md"]
+    "instructionSources": ["docs/localization.md"],
+    "reviewMission": "Report only translation and locale inconsistencies introduced by the diff. Exclude unrelated code defects.",
+    "includeAnalysisReport": false
 }
