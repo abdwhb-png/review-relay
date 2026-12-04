@@ -1131,7 +1131,7 @@ await test('the reusable workflow keeps credentials, exposes REVIEWRELAY variabl
         /runs-on:.*(?:github\.event|pull_request|head\.|github\.head_ref)/,
     );
     const inputs = workflow.match(/\n\s+inputs:\n([\s\S]*?)\n\s+secrets:/)?.[1] ?? '';
-    assert.match(inputs, /runner:\n\s+type: string\n\s+default: ubuntu-24\.04/);
+    assert.match(inputs, /runner:\n\s+type: string\n\s+default: ubuntu-26\.04/);
     const secrets = workflow.match(/\n\s+secrets:\n([\s\S]*?)\n\s+outputs:/)?.[1] ?? '';
     assert.match(secrets, /provider-env:/);
     assert.doesNotMatch(secrets, /opencode-go-key|openrouter-key/);

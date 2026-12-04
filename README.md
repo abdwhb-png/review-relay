@@ -18,11 +18,11 @@ The workflow accepts standalone `/review` and `/improve` comments from users wit
 
 The workflow calls `$/action`, so its action and engine resolve to the same commit as the reusable workflow. Consumers declare one version. GitHub.com and Linux x64 runners with Node.js 24+, Python 3.11+, Git, Docker, curl, and tar are required. GitHub Enterprise Server is outside v1. The supplied workflow prepares Node.js; the action delivers its scripts and checksum/digest-pinned runtimes.
 
-The reusable workflow accepts an optional `runner` string input, default `ubuntu-24.04`, and applies it to all six jobs. This input selects only the runner label: ReviewRelay passes it to GitHub unchanged, so a caller can use a provider-specific label such as `blacksmith-2vcpu-ubuntu-2404` without any provider mapping. Set it from the caller's trusted workflow, never from PR content, comments, or other untrusted event data.
+The reusable workflow accepts an optional `runner` string input, default `ubuntu-26.04`, and applies it to all six jobs. This input selects only the runner label: ReviewRelay passes it to GitHub unchanged, so a caller can use a provider-specific label such as `blacksmith-2vcpu-ubuntu-2604` without any provider mapping. Set it from the caller's trusted workflow, never from PR content, comments, or other untrusted event data.
 
 ```yaml
 with:
-    runner: blacksmith-2vcpu-ubuntu-2404
+    runner: blacksmith-2vcpu-ubuntu-2604
 ```
 
 ## Configure orchestration
