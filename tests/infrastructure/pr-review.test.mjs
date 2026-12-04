@@ -1115,14 +1115,10 @@ await test('the reusable workflow keeps credentials, exposes REVIEWRELAY variabl
             jobs.set(currentJob, '');
         } else if (currentJob) jobs.set(currentJob, jobs.get(currentJob) + line + '\n');
     }
-    assert.deepEqual([...jobs.keys()], [
-        'request',
-        'analyze',
-        'synthesize',
-        'improve',
-        'publish',
-        'finish',
-    ]);
+    assert.deepEqual(
+        [...jobs.keys()],
+        ['request', 'analyze', 'synthesize', 'improve', 'publish', 'finish'],
+    );
     for (const [name, job] of jobs)
         assert.match(job, /^ {8}runs-on: \$\{\{ inputs\.runner \}\}$/m, name);
     assert.doesNotMatch(workflow, /ubuntu-latest/);
