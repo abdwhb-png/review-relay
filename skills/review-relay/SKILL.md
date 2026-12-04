@@ -74,6 +74,8 @@ Keep compatible sessions and completed analysis for continuation and failed-stag
 
 Prefer the supplied reusable workflow for the complete lifecycle. Start from its version-matched caller example and pin the workflow to the selected full SHA; it resolves its own matching action.
 
+When the selected version supports it, the optional `runner` caller input applies one label to all six jobs and defaults to `ubuntu-24.04`. Pass a provider-specific label such as `blacksmith-2vcpu-ubuntu-2404` unchanged; ReviewRelay does not map runner providers. Set it only in the trusted caller workflow, never from PR content, comments, or other untrusted event data.
+
 Use composed operations only when the consumer needs custom orchestration. Start from the composed example, retain its authorization, permissions, concurrency and finalization, and keep every operation on the same revision. Verify the complete caller against the selected version's README workflow trust boundary, including jobs reached through reusable workflows and third-party actions. Keep every artifact-capable job in the same trusted domain as ReviewRelay; move builds executing reviewed head code or less trusted dependencies into a separate workflow before activation. Stream identities and archive checksums do not establish trust between jobs.
 
 Reference the delivered workflow or action instead of copying ReviewRelay's engine scripts into the consumer. The action prepares its review runtimes; adopting it does not require application dependencies.

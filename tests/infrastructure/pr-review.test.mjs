@@ -1101,11 +1101,37 @@ await test('a malformed provider-env keeps the guarded error and never echoes it
     assert.doesNotMatch(result.stderr, /sk-live-12345/);
 });
 
-await test('the reusable workflow keeps provider-env credentials and exposes REVIEWRELAY variables', () => {
+await test('the reusable workflow keeps credentials, exposes REVIEWRELAY variables and uses the caller runner', () => {
     const workflow = readFileSync(
         new URL('../../.github/workflows/review.yml', import.meta.url),
         'utf8',
     );
+    const jobs = new Map();
+    let currentJob;
+    for (const line of workflow.split('\n')) {
+        const match = /^ {4}([a-z][a-z-]*):$/.exec(line);
+        if (match) {
+            currentJob = match[1];
+            jobs.set(currentJob, '');
+        } else if (currentJob) jobs.set(currentJob, jobs.get(currentJob) + line + '\n');
+    }
+    assert.deepEqual([...jobs.keys()], [
+        'request',
+        'analyze',
+        'synthesize',
+        'improve',
+        'publish',
+        'finish',
+    ]);
+    for (const [name, job] of jobs)
+        assert.match(job, /^ {8}runs-on: \$\{\{ inputs\.runner \}\}$/m, name);
+    assert.doesNotMatch(workflow, /ubuntu-latest/);
+    assert.doesNotMatch(
+        workflow,
+        /runs-on:.*(?:github\.event|pull_request|head\.|github\.head_ref)/,
+    );
+    const inputs = workflow.match(/\n\s+inputs:\n([\s\S]*?)\n\s+secrets:/)?.[1] ?? '';
+    assert.match(inputs, /runner:\n\s+type: string\n\s+default: ubuntu-24\.04/);
     const secrets = workflow.match(/\n\s+secrets:\n([\s\S]*?)\n\s+outputs:/)?.[1] ?? '';
     assert.match(secrets, /provider-env:/);
     assert.doesNotMatch(secrets, /opencode-go-key|openrouter-key/);

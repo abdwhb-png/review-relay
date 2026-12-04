@@ -14,6 +14,9 @@ on:
             overrides:
                 type: string
                 default: '{}'
+            runner:
+                type: string
+                default: ubuntu-24.04
         secrets:
             provider-env:
                 required: false
@@ -38,7 +41,7 @@ jobs:
             (((inputs['review-commands'] != '' || inputs['improve-commands'] != '') && startsWith(github.event.comment.body, '/')) ||
             (inputs['review-commands'] == '' && inputs['improve-commands'] == '' &&
             (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/improve')))))
-        runs-on: ubuntu-latest
+        runs-on: ${{ inputs.runner }}
         permissions:
             contents: read
             checks: write
@@ -67,7 +70,7 @@ jobs:
         concurrency: &reviewrelay-concurrency
             group: ${{ needs.request.outputs.concurrency-group }}
             cancel-in-progress: true
-        runs-on: ubuntu-latest
+        runs-on: ${{ inputs.runner }}
         permissions:
             contents: read
             actions: read
@@ -94,7 +97,7 @@ jobs:
         needs: [request, analyze]
         if: needs.analyze.outputs.skipped != 'true'
         concurrency: *reviewrelay-concurrency
-        runs-on: ubuntu-latest
+        runs-on: ${{ inputs.runner }}
         permissions:
             contents: read
             actions: read
@@ -122,7 +125,7 @@ jobs:
         needs: request
         if: needs.request.outputs.allowed == 'true' && needs.request.outputs.command == 'improve'
         concurrency: *reviewrelay-concurrency
-        runs-on: ubuntu-latest
+        runs-on: ${{ inputs.runner }}
         permissions:
             contents: read
             pull-requests: read
@@ -148,7 +151,7 @@ jobs:
             always() && needs.request.outputs.allowed == 'true' &&
             (needs.synthesize.result == 'success' || needs.improve.result == 'success')
         concurrency: *reviewrelay-concurrency
-        runs-on: ubuntu-latest
+        runs-on: ${{ inputs.runner }}
         permissions:
             contents: read
             actions: read
@@ -173,7 +176,7 @@ jobs:
     finish:
         needs: [request, analyze, synthesize, improve, publish]
         if: always() && needs.request.outputs.allowed == 'true'
-        runs-on: ubuntu-latest
+        runs-on: ${{ inputs.runner }}
         permissions:
             contents: read
             checks: write
