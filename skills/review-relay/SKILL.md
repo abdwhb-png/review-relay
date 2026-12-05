@@ -42,6 +42,12 @@ Use these links to locate the upstream files even when this skill is installed i
 - [Multiple streams and caller-specific commands](https://github.com/abdwhb-png/review-relay/blob/main/examples/multi-stream.yml).
 - [Qualification evidence and release boundaries](https://github.com/abdwhb-png/review-relay/blob/main/docs/qualification.md).
 
+## Run a local review during development
+
+Use a checkout whose origin matches the GitHub.com PR. Fetch the target branch and `pull/<number>/head` into the local object database. Configure a read-only `GH_TOKEN` for the base repository and model credentials through the local secret store, then run `review-relay review --pr <url>` or invoke `node /path/to/review-relay/bin/review-relay.mjs` with the same arguments. Follow the selected version's README for Linux prerequisites and pinned runtime provisioning.
+
+Choose the stream with `--config-path` and supply explicit hosted-equivalent overrides with `--overrides-file`. Confirm the reported base, head, stream, models and fallback choice. Local synthesis uses the full filtered PR scope and saves private Markdown and JSON reports. Retry the same command after a synthesis failure to reuse the saved analysis. A compatible descendant can import that session and inspect the delta while retaining full synthesis coverage. If the PR moved, use the frozen SHAs in the diagnostic when interpreting any saved files. Keep raw reports and session files within the consumer's access controls.
+
 ## 3. Configure the project
 
 Keep orchestration settings in ReviewRelay's supported project configuration and engine settings in native OpenCode JSON/JSONC and PR-Agent TOML. Preserve existing settings and use only the changes the project needs.

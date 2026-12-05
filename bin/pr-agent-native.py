@@ -20,10 +20,16 @@ from pr_agent.config_loader import get_settings
 from pr_agent.algo.setting_utils import normalize_setting_list
 from pr_agent.algo.repo_context import _sibling_repo_context_entries
 
+local_review = os.environ.get('REVIEW_LOCAL') == 'true'
+
 
 class ReviewRelayGithubProvider(GithubProvider):
     def __init__(self, pr_url=None):
         super().__init__(pr_url)
+        if local_review and pr_url and (self.pr.base.sha, self.pr.head.sha) != (
+            os.environ['BASE_SHA'], os.environ['HEAD_SHA']
+        ):
+            raise RuntimeError('PR revision changed before native review preparation')
         self._reviewrelay_settings = b''
         if pr_url and os.environ.get('REVIEW_REPO_SETTINGS_PRESENT') != 'false':
             path = os.environ.get('REVIEW_PR_AGENT_CONFIG_PATH', '.pr_agent.toml')
@@ -41,6 +47,8 @@ class ReviewRelayGithubProvider(GithubProvider):
         return self._reviewrelay_settings
 
     def get_previous_review(self, *, full, incremental):
+        if local_review:
+            return None
         marker = os.environ.get('REVIEW_STREAM_MARKER', '')
         candidates = []
         for comment in self.pr.get_issue_comments():
@@ -58,6 +66,12 @@ _GIT_PROVIDERS['github'] = ReviewRelayGithubProvider
 
 
 url = f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/pull/{os.environ["PR_NUMBER"]}'
+# Pin the local adapter before loading repository settings and again before any generation.
+if local_review:
+    os.environ['CONFIG__GIT_PROVIDER'] = 'github'
+    os.environ['GITHUB__BASE_URL'] = 'https://api.github.com'
+    get_settings().set('config.git_provider', 'github')
+    get_settings().set('github.base_url', 'https://api.github.com')
 # The dedicated native string override survives Dynaconf coercion of all-digit SHAs.
 os.environ['PR_AGENT_CONFIG_BRANCH'] = os.environ['BASE_SHA']
 get_settings().set('config.config_branch', os.environ['BASE_SHA'])
@@ -68,6 +82,10 @@ if os.environ.get('REVIEW_REPO_SETTINGS_PRESENT') == 'false':
     os.environ['CONFIG__USE_REPO_SETTINGS_FILE'] = 'false'
     get_settings().set('config.use_repo_settings_file', False)
 apply_repo_settings(url)
+if local_review:
+    get_settings().set('config.git_provider', 'github')
+    get_settings().set('github.base_url', 'https://api.github.com')
+    get_settings().set('config.publish_output', False)
 context_files = normalize_setting_list(get_settings().config.repo_context_files)
 if _sibling_repo_context_entries(context_files):
     raise RuntimeError('Instruction context must stay in the current frozen repository')
@@ -187,6 +205,6 @@ if sys.argv[1] == 'generate':
         output.write_text(json.dumps(data))
     sys.exit(result)
 elif sys.argv[1] == 'scope':
-    print(json.dumps(scope))
+    print(json.dumps({'scope': scope, 'model': get_settings().config.model} if local_review else scope))
 else:
     raise RuntimeError('Unknown native review operation')
