@@ -18,6 +18,8 @@ from github.Requester import Requester
 BASE = '1' * 40
 HEAD = '2' * 40
 ROOT = '/repos/fixture/project'
+operation = sys.argv[1]
+local = operation.startswith('local-')
 stream_scope_operations = ('stream-scope', 'named-stream-scope', 'own-stream-scope',
                            'visible-stream-scope', 'visible-incremental-stream-scope')
 writes = []
@@ -33,6 +35,10 @@ pull = {
 }
 file = {'filename': 'app.py', 'status': 'modified', 'additions': 1, 'deletions': 1,
         'changes': 2, 'patch': '@@ -1 +1 @@\n-old = True\n+old = False'}
+if local:
+    file.update({'status': 'renamed', 'previous_filename': 'before.py'})
+    pull['changed_files'] = 2
+files = [file, {**file, 'filename': 'ignored.py', 'previous_filename': None, 'status': 'modified'}] if local else [file]
 
 
 def request(self, verb, url, parameters=None, headers=None, input=None, **kwargs):
@@ -54,7 +60,7 @@ def request(self, verb, url, parameters=None, headers=None, input=None, **kwargs
     if path == ROOT + '/pulls/42':
         return {}, pull
     if path == ROOT + '/pulls/42/files':
-        return {}, [file]
+        return {}, files
     if path == ROOT + '/pulls/42/commits':
         return {}, [{'sha': HEAD, 'commit': {'message': 'Fixture change', 'author': {'date': '2026-01-01T00:00:00Z'}, 'committer': {'date': '2026-01-01T00:00:00Z'}}, 'parents': [{'sha': BASE}]}]
     if path.startswith(ROOT + '/commits/'):
@@ -67,7 +73,7 @@ def request(self, verb, url, parameters=None, headers=None, input=None, **kwargs
         return {}, {'encoding':'base64','content':base64.b64encode(b'Trusted native instructions').decode()}
     if path.startswith(ROOT + '/compare/'):
         return {}, {'files':[file], 'commits':[{'sha':HEAD,'commit':{'message':'Fixture change'}}], 'merge_base_commit':{'sha':BASE}, 'total_commits':1}
-    if path == ROOT + '/contents/app.py':
+    if path in (ROOT + '/contents/app.py', ROOT + '/contents/before.py'):
         ref=query.get('ref')
         content=b'old = True' if ref==BASE or ref==[BASE] else b'old = False'
         return {}, {'type':'file','encoding':'base64','content':base64.b64encode(content).decode(),'path':'app.py'}
@@ -89,7 +95,7 @@ def request(self, verb, url, parameters=None, headers=None, input=None, **kwargs
         existing=[{'id':88,'body':'<!-- reviewrelay:'+'a'*64+':0 -->','user':{'login':'github-actions[bot]'},'commit_id':HEAD}] if os.environ.get('REVIEW_TEST_REPLAY') else []
         return {}, existing + [{**comment,'id':99+i,'user':{'login':'github-actions[bot]'},'commit_id':HEAD} for path_, payload in writes if path_.endswith('/reviews') for i,comment in enumerate(payload.get('comments',[]))]
     if path == ROOT + '/issues/42/comments':
-        if operation in stream_scope_operations:
+        if operation in stream_scope_operations or local:
             prefix = '' if operation == 'named-stream-scope' else '<!-- reviewrelay:stream:localization -->\n\n'
             heading, identity = '## PR Reviewer Guide', '<!-- pr-agent:review:full -->'
             if operation.startswith('visible-'):
@@ -99,13 +105,55 @@ def request(self, verb, url, parameters=None, headers=None, input=None, **kwargs
             return {}, [{'id':77,'body':prefix+heading+'\n\n'+identity,'user':{'login':'github-actions[bot]'},'created_at':'2026-01-02T00:00:00Z'}]
         return {}, [{**payload,'id':99,'user':{'login':'github-actions[bot]'}} for path_,payload in writes if path_.endswith('/comments')]
     if path == ROOT + '/pulls/42/reviews':
-        return {}, []
+        return {}, [{'id': 45, 'state': 'COMMENTED', 'commit_id': HEAD}] if local else []
     unmodeled.append((verb,path))
     raise AssertionError(f'Unmodeled external HTTP request: {verb} {path}')
 
 
-Requester.requestJsonAndCheck = request
-operation = sys.argv[1]
+if local:
+    class GitHubAPI(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            auth = self.headers.get('Authorization', '').split()
+            if len(auth) != 2 or auth[0].lower() != 'token' or auth[1] != 'fixture-token':
+                unmodeled.append(('missing read credential', self.path))
+                self.send_error(401)
+                return
+            if '/actions/' in self.path:
+                unmodeled.append(('Actions artifact access', self.path))
+                self.send_error(403)
+                return
+            try:
+                _, body = request(None, 'GET', self.path)
+                self.send_response(200)
+            except GithubException as error:
+                body = error.data
+                self.send_response(error.status)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(body).replace('https://api.github.com', github_origin).encode())
+
+        def deny_write(self):
+            writes.append((self.command, self.path))
+            self.send_error(405)
+
+        do_POST = do_PATCH = do_PUT = do_DELETE = deny_write
+
+    github_api = ThreadingHTTPServer(('127.0.0.1', 0), GitHubAPI)
+    github_origin = f'http://127.0.0.1:{github_api.server_port}'
+    Thread(target=github_api.serve_forever, daemon=True).start()
+    init_requester = Requester.__init__
+
+    def local_transport(self, auth, base_url, *args, **kwargs):
+        assert base_url == 'https://api.github.com', base_url
+        init_requester(self, auth, github_origin, *args, **kwargs)
+
+    Requester.__init__ = local_transport
+else:
+    Requester.requestJsonAndCheck = request
+
 summarized = operation == 'publish-summarized'
 os.environ.update({
     'GITHUB_REPOSITORY': 'fixture/project', 'PR_NUMBER': '42', 'BASE_SHA': BASE, 'HEAD_SHA': HEAD,
@@ -117,7 +165,15 @@ os.environ.update({
     'REVIEW_PUBLICATION_MARKER': '<!-- reviewrelay:'+'a'*64+' -->',
     'OPENAI_CUSTOM_HEADERS': 'x-opencode-session: reviewrelay-fixture/project-42',
 })
-if operation in ('review-output', 'review-output-disabled', 'repository-review-output', 'review-assessment-disabled', 'scope-mismatch'):
+generation_operations = ('review-output', 'review-output-disabled', 'repository-review-output',
+                         'review-assessment-disabled', 'local-review-output', 'scope-mismatch')
+local_scope = {'incremental': False, 'start': BASE, 'first': None, 'paths': ['app.py', 'before.py']}
+if local:
+    os.environ.update({
+        'REVIEW_LOCAL': 'true', 'REVIEW_FULL': 'true', 'GITHUB_ACTIONS': 'false',
+        'REVIEW_EXCLUDED_REGEX': json.dumps([r'^ignored\.py$']),
+    })
+if operation in generation_operations:
     if operation == 'review-assessment-disabled':
         os.environ.update({f'PR_REVIEWER__{field}': 'false' for field in ('REQUIRE_RISK_ASSESSMENT', 'REQUIRE_FAILURE_MODES', 'REQUIRE_PRIORITY_FILES')})
     model_requests = []
@@ -129,7 +185,14 @@ if operation in ('review-output', 'review-output-disabled', 'repository-review-o
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             model_requests.append(request)
-            prediction = 'review:\n  relevant_tests: "Yes"\n  security_concerns: "No"\n  key_issues_to_review: []\n'
+            prediction = 'review:\n  relevant_tests: "Yes"\n  security_concerns: "No"\n'
+            if operation == 'local-review-output':
+                prediction += ('  key_issues_to_review:\n    - relevant_file: app.py\n'
+                               '      issue_header: Wrong flag\n'
+                               '      issue_content: The changed flag alters the fixture behavior.\n'
+                               '      start_line: 1\n      end_line: 1\n')
+            else:
+                prediction += '  key_issues_to_review: []\n'
             if operation != 'review-assessment-disabled':
                 prediction += '  risk_level: medium\n  failure_modes:\n    - what: Incorrect flag behavior\n      where: app.py\n      trigger: Flag disabled\n      detected_by: nothing\n      covered_in_this_pr: false\n  review_priority_files: [app.py]\n'
             response = {
@@ -170,12 +233,18 @@ Path('/output/suggestions.json').write_text(json.dumps({'code_suggestions': [{
     'existing_code': 'old = False', 'improved_code': 'old = True',
     'suggestion_content': 'Preserve the existing behavior', 'one_sentence_summary': 'Preserve behavior', 'label': 'bug', 'score': 9,
 }], 'publication_settings': {'committable_code_suggestions': not summarized}}))
-sys.argv = ['/tool/bin/pr-agent-native.py', 'publish-suggestions' if summarized else 'scope' if operation in (*stream_scope_operations, 'provider-settings', 'repository-settings') else operation]
-if operation in ('review-output', 'review-output-disabled', 'repository-review-output', 'review-assessment-disabled', 'scope-mismatch'):
+sys.argv = ['/tool/bin/pr-agent-native.py', 'publish-suggestions' if summarized else 'scope' if operation in (*stream_scope_operations, 'provider-settings', 'repository-settings', 'local-scope') else operation]
+if operation in generation_operations:
     sys.argv = ['/tool/bin/pr-agent-native.py', 'generate', '--pr_url', pull['html_url'],
                 '--config-branch', BASE, '--json-output', '/output/review.json', 'review']
 if operation == 'scope-mismatch':
     os.environ['REVIEW_SCOPE'] = json.dumps({'incremental': False, 'start': BASE, 'first': None, 'paths': ['different.py']})
+if operation == 'local-review-output':
+    Path('/output/opencode-report.md').write_text('Verified analysis fixture context')
+    os.environ.update({
+        'REVIEW_SCOPE': json.dumps(local_scope), 'ARTIFACT_PATH': 'opencode-report.md',
+        'GITHUB_WORKSPACE': '/output',
+    })
 captured = io.StringIO()
 try:
     with contextlib.redirect_stdout(captured):
@@ -206,7 +275,11 @@ elif operation in ('own-stream-scope', 'visible-stream-scope', 'visible-incremen
 elif operation in ('scope','stream-scope','named-stream-scope'):
     scope = json.loads(captured.getvalue().splitlines()[-1])
     assert scope == {'incremental': False, 'start': BASE, 'first': None, 'paths': ['app.py']}, scope
-elif operation in ('review-output', 'review-output-disabled', 'repository-review-output', 'review-assessment-disabled', 'scope-mismatch'):
+elif operation == 'local-scope':
+    assert json.loads(captured.getvalue().splitlines()[-1]) == {
+        'scope': local_scope, 'model': 'openai/deepseek-v4.1-flash',
+    }
+elif operation in generation_operations:
     model_api.shutdown()
     assert len(model_requests) == 1, model_requests
     if operation == 'repository-review-output':
@@ -225,6 +298,11 @@ elif operation in ('review-output', 'review-output-disabled', 'repository-review
     rendered = json.loads(Path('/output/rendered.json').read_text())
     body = rendered['body']
     assert rendered['anchor'] in body, rendered
+    if operation == 'local-review-output':
+        [issue] = data['review']['key_issues_to_review']
+        assert (issue['relevant_file'], issue['start_line'], issue['end_line']) == ('app.py', 1, 1), issue
+        assert 'Verified analysis fixture context' in prompt
+        assert 'Wrong flag' in body and 'app.py' in body, body
     if operation != 'review-assessment-disabled':
         assert re.search(r'Risk level.*?Medium', body, re.IGNORECASE) and 'app.py' in body, body
         assert 'Incorrect flag behavior' in body, body
@@ -248,4 +326,7 @@ else:
     raise AssertionError(operation)
 if operation not in ('publish-suggestions', 'publish-summarized'):
     assert not writes, writes
-print(f'Native {operation}: passed; HTTP writes captured: {len(writes)}; no model credentials supplied.')
+if local:
+    assert ROOT + '/pulls/42/files' in reads
+    github_api.shutdown()
+print(f'Native {operation}: passed; GitHub writes captured: {len(writes)}; no live inference.')

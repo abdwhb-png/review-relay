@@ -1,6 +1,29 @@
 # ReviewRelay
 
-ReviewRelay coordinates OpenCode analysis, native PR-Agent synthesis, and isolated GitHub publication. Use the supplied reusable workflow for the complete lifecycle or compose the same action's operations in your own workflow.
+ReviewRelay coordinates OpenCode analysis and native PR-Agent synthesis. Run it locally to get private reports, or use the supplied reusable workflow or composite action for GitHub publication.
+
+## Review a pull request locally
+
+Run the command from a checkout whose `origin` matches the GitHub.com repository in the PR URL. Use Linux x64 with Node.js 24+, Git, GitHub CLI, Python 3 with TOML support, Docker with a reachable daemon, curl, tar and util-linux `flock`. The first run provisions the pinned image and verifies the OpenCode archive checksum. Configure `GH_TOKEN` in your shell through your usual secret store. Give it read access to the base repository's contents and pull requests. Provide the configured model credentials separately, such as `OPENCODE_GO_API_KEY` for both bundled primary profiles.
+
+```sh
+# From the pull request's repository checkout.
+git fetch origin main pull/42/head
+node /path/to/review-relay/bin/review-relay.mjs review \
+  --pr https://github.com/OWNER/REPOSITORY/pull/42
+```
+
+When installed as a local executable, use `review-relay review` in place of the Node command. Fetch the actual target branch for the PR if it differs from `main`. Both frozen commits and their common history must be present locally. The command reports a missing commit or merge base before inference and leaves fetching to you.
+
+The default stream reads `.reviewrelay.json` from the PR's frozen base. Specify `--config-path .reviewrelay.localization.json` for another trusted stream. Add `--overrides-file /path/to/overrides.json` to apply an explicit JSON object after the base settings. To reproduce a hosted stream, match its trusted configuration, overrides, native profiles, models and reasoning settings. Supply native invocation variables through `REVIEW_PROVIDER_ENV` using the structure [documented below](#credentials-and-provider-env). Fallback is off by default. Enable it with `manualFallback` and configure `OPENROUTER_API_KEY` or the applicable fallback credentials. Before inference the CLI shows the stream, selected model settings, fallback status and whether it will resume.
+
+The local scope covers the complete filtered PR, even if a review already exists on GitHub. The JSON records the native scope with its frozen base SHA, separately from the Git merge base and filtered diff checksum. A scope with no diff exits successfully without invoking either model. GitHub requests are read-only. PR-Agent receives the GitHub token and renders its Markdown in dry-run mode. OpenCode receives the snapshot and its model configuration. Local review uses no GitHub Actions or Blacksmith capacity.
+
+The command prints the Markdown and JSON paths after rechecking the current base and head. Reports and OpenCode sessions stay under `${XDG_CACHE_HOME:-$HOME/.cache}/reviewrelay/local` with private permissions. They may contain source and conversation excerpts. A changed PR can cause a nonzero exit after reports are written. The diagnostic gives the paths and the frozen revision they describe.
+
+A completed analysis is saved before synthesis. Retry the same command after a synthesis failure to reuse it on the same head. On a compatible descendant, `analysisResumeMode: "delta"` imports the earlier session and analyzes the intervening changes while PR-Agent uses the complete scope. Choose `"full"` to reexamine the entire scope with the imported session. Concurrent commands for an identical analysis share one OpenCode result and write separate reports. Missing or incompatible checkpoints start complete analysis. A corrupt selected checkpoint stops the command and identifies the private cache entry. After inspecting that entry, use a clean `XDG_CACHE_HOME` to retry without it.
+
+See the [local stream example](examples/local-review.md) for a separate configuration path and overrides.
 
 **Version 1.5.0:** recover completed unpublished OpenCode analysis on the same commit or a compatible descendant. See [qualification](docs/qualification.md#version-150) for executed checks and their boundaries.
 

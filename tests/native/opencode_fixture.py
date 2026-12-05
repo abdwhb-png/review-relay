@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
 requests = []
+provider_auth = []
 checkpoint_reads = []
 
 
@@ -18,6 +19,7 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         requests.append(payload)
+        provider_auth.append(self.headers.get('Authorization') == 'Bearer fixture-key')
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
@@ -78,6 +80,7 @@ with tempfile.TemporaryDirectory(prefix='native-opencode-') as directory:
         return env
 
     def command(args, env):
+        assert not any(name.startswith(('GH_', 'GITHUB_')) for name in env)
         result = subprocess.run(['/opt/opencode', *args], cwd=project, env=env,
                                 capture_output=True, text=True, timeout=40)
         if result.returncode:
@@ -149,4 +152,5 @@ with tempfile.TemporaryDirectory(prefix='native-opencode-') as directory:
     assert overridden_request['model'] == 'deepseek-v4.1-flash'
     assert overridden_request.get('reasoning_effort') == 'medium', 'The native project setting did not override the bundled default'
 server.shutdown()
+assert provider_auth and all(provider_auth), 'OpenCode transport did not use its fixture provider credential'
 print('Native OpenCode: explicit CLAUDE/glob instructions, session export/import and continuation passed with a local model stub.')

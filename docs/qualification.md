@@ -1,5 +1,20 @@
 # Release qualification
 
+## Local review candidate
+
+The local command tests drive real Git objects and run the pinned-image provisioning interface against a fixture archive. The full-scope case uses the GitHub CLI against a loopback TLS transport. The pinned PR-Agent cases use the real PyGithub HTTP client and the image digest in `runtime.json`, with loopback GitHub and model responses. The fixture verifies the authenticated read, explicit dry run, exclusion and both renamed paths, and extraction of a Markdown finding with a structured path and line. The pinned OpenCode fixture verifies credential delivery to its provider and reads of the full diff and checkpoint during continuation. The CLI launch tests guard GitHub token separation and private output permissions.
+
+The seeded H1 analysis contains a retained finding and a finding fixed by H2. The H2 continuation imports H1, inspects the H1→H2 delta, and receives the complete filtered diff and prior evidence. Its report keeps the retained finding, drops the fixed finding, and adds one new finding, matching the cold H2 fixture. Both H2 variants use the same native synthesis scope. A failed synthesis and retry at the same head reuse one completed analysis across two synthesis attempts. Two concurrent invocations use one OpenCode call and independently write their reports. Tests also exercise PR drift after the analysis, during the lock wait and after synthesis.
+
+| H2 fixture | Preparation | Analysis including checkpoint lookup or import | Synthesis |
+| ---------- | ----------- | ---------------------------------------------- | --------- |
+| Complete   | 1.17 s      | 0.51 s                                         | 0.13 s    |
+| Delta      | 1.66 s      | 1.30 s                                         | 0.35 s    |
+
+These measurements are from one controlled transport run. They describe local preparation, checkpoint and process overhead. Model-provider latency, token savings and review quality on a real consumer PR remain unmeasured. Run `node --test --test-name-pattern='H2 continuation' tests/infrastructure/local-review.test.mjs` to reproduce the fixture and see per-stage timings. The GitHub CLI fixture in the complete local suite requires `gh` and `openssl` for its temporary TLS endpoint.
+
+Extending the shared engine changes its compatibility fingerprint. Previously produced hosted checkpoints with a different fingerprint fall back to complete analysis on the first subsequent review. This candidate's local fixtures do not qualify a hosted release.
+
 ## Version 1.5.0
 
 Release candidate `a5b5a453e9336dd3e5a7bd059ba8ef73c42e6ef8` passed [GitHub CI](https://github.com/abdwhb-png/review-relay/actions/runs/45830901294), including 76 infrastructure tests, source checks, actionlint, and the pinned OpenCode and PR-Agent fixtures.

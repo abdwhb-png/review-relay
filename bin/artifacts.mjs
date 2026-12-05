@@ -82,7 +82,7 @@ export function configurationDigest(config) {
     );
 }
 
-function compatibility() {
+function compatibility(local) {
     const sources = [
         'pr-review.mjs',
         'review-output.mjs',
@@ -96,6 +96,7 @@ function compatibility() {
         '../profiles/primary.json',
         '../profiles/fallback.json',
     ];
+    if (local) sources.push('review-relay.mjs', 'local-checkpoints.mjs');
     return {
         version: runtime.version,
         engine: digest(
@@ -106,7 +107,7 @@ function compatibility() {
     };
 }
 
-export function archiveIdentity(config) {
+export function archiveIdentity(config, { local = false } = {}) {
     const env = process.env;
     return {
         repository: env.GITHUB_REPOSITORY,
@@ -118,7 +119,7 @@ export function archiveIdentity(config) {
             process.env.REVIEW_OPERATION === 'publish'
                 ? process.env.REVIEW_EXPECTED_CONFIG || configurationDigest(config)
                 : configurationDigest(config),
-        compatibility: compatibility(),
+        compatibility: compatibility(local),
     };
 }
 
@@ -132,7 +133,7 @@ export function writeManifest(directory, kind, config, metadata = {}) {
     const manifest = {
         schemaVersion: artifactSchemaVersion,
         kind,
-        ...archiveIdentity(config),
+        ...archiveIdentity(config, { local: metadata.producer?.type === 'local' }),
         producer: {
             runId: env.GITHUB_RUN_ID,
             attempt: env.GITHUB_RUN_ATTEMPT,
@@ -142,12 +143,21 @@ export function writeManifest(directory, kind, config, metadata = {}) {
         files,
         ...metadata,
     };
-    writeFileSync(join(directory, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(
+        join(directory, 'manifest.json'),
+        `${JSON.stringify(manifest, null, 2)}\n`,
+        manifest.producer.type === 'local' ? { mode: 0o600 } : undefined,
+    );
     return manifest;
 }
 
-export function matchesArchiveIdentity(manifest, kind, config, { previousHead } = {}) {
-    const expected = archiveIdentity(config);
+export function matchesArchiveIdentity(
+    manifest,
+    kind,
+    config,
+    { previousHead, local = false } = {},
+) {
+    const expected = archiveIdentity(config, { local });
     if (previousHead) expected.head = previousHead;
     return (
         manifest?.schemaVersion === artifactSchemaVersion &&

@@ -1,6 +1,9 @@
 {
     "name": "review-relay",
     "private": true,
+    "bin": {
+        "review-relay": "bin/review-relay.mjs"
+    },
     "type": "module",
     "scripts": {
         "test": "node --test tests/infrastructure/*.test.mjs",

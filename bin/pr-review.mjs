@@ -1,4 +1,9 @@
 import { composeReviewOutput } from './review-output.mjs';
+import {
+    localReportsDirectory,
+    openLocalAnalysisCache,
+    validLocalAnalysisSource,
+} from './local-checkpoints.mjs';
 import { ensurePrAgentImage } from './install-runtime.mjs';
 import {
     runtime,
@@ -40,9 +45,11 @@ import { join, resolve, matchesGlob } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { performance } from 'node:perf_hooks';
 import { stripVTControlCharacters } from 'node:util';
 
 let configuration;
+let localWork;
 function settings() {
     return (configuration ??= loadConfiguration());
 }
@@ -554,6 +561,11 @@ function docker(args, values, log, errorLog = log) {
     const extra = Object.keys(values).flatMap((key) => ['--env', key]);
     const stdout = openSync(log, 'w');
     const stderr = errorLog === log ? stdout : openSync(errorLog, 'w');
+    const env = { ...process.env };
+    if (localWork) {
+        delete env.GH_TOKEN;
+        delete env.GH_ENTERPRISE_TOKEN;
+    }
     try {
         return (
             spawnSync(
@@ -569,7 +581,7 @@ function docker(args, values, log, errorLog = log) {
                     ...args,
                 ],
                 {
-                    env: { ...process.env, ...values },
+                    env: { ...env, ...values },
                     stdio: ['ignore', stdout, stderr],
                 },
             ).status === 0
@@ -690,6 +702,7 @@ function nativeSettings(excludedPaths = [], scope, provider = 'primary') {
         GITHUB_WORKSPACE: '/input',
         HOME: '/tmp',
         GITHUB__USER_TOKEN: process.env.GH_TOKEN,
+        ...(localWork ? { REVIEW_LOCAL: 'true' } : {}),
         GITHUB__DEPLOYMENT_TYPE: 'user',
         GITHUB_ACTIONS: process.env.GITHUB_ACTIONS || 'false',
         GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY,
@@ -742,7 +755,9 @@ function nativeScope(work, excludedPaths, full = false, expected) {
         )
     )
         throw new Error('PR-Agent could not determine the native review scope.');
-    return validateScope(JSON.parse(readFileSync(log, 'utf8')));
+    const result = JSON.parse(readFileSync(log, 'utf8'));
+    if (localWork) return { scope: validateScope(result.scope), model: result.model };
+    return validateScope(result);
 }
 
 function isAncestor(ancestor, head) {
@@ -764,7 +779,7 @@ function checkpointHead(head) {
     return object.stdout.trim() === 'commit' && isAncestor(head, process.env.HEAD_SHA);
 }
 
-function verifiedAnalysisDiff(manifest) {
+function verifiedPublicationDiff(manifest) {
     validateScope(manifest.scope, manifest.head);
     const globs = validateReviewGlobs(manifest.globs);
     const publication = reviewDiff(globs, manifest.scope, manifest.head);
@@ -774,6 +789,11 @@ function verifiedAnalysisDiff(manifest) {
         manifest.diffSha256 !== digest(publication.diff)
     )
         throw new Error('Reconstructed publication diff checksum mismatch.');
+    return publication;
+}
+
+function verifiedAnalysisDiff(manifest) {
+    const publication = verifiedPublicationDiff(manifest);
     const { inspection, checkpoint, reusedAnalysis, execution } = manifest;
     if (reusedAnalysis !== null) {
         if (
@@ -798,13 +818,18 @@ function verifiedAnalysisDiff(manifest) {
                 !isAncestor(checkpoint.head, manifest.head)))
     )
         throw new Error('Invalid analysis inspection or checkpoint.');
+    verifyInspectionDiff(manifest, publication);
+    return publication;
+}
+
+function verifyInspectionDiff(manifest, publication) {
+    const { globs, inspection, checkpoint } = manifest;
     const delta = checkpoint && settings().analysisResumeMode === 'delta';
     const inspected = delta
         ? reviewDiff(globs, { start: checkpoint.head, paths: manifest.scope.paths }, manifest.head)
         : publication;
     if (inspection.start !== inspected.origin || inspection.diffSha256 !== digest(inspected.diff))
         throw new Error('Reconstructed inspection diff checksum mismatch.');
-    return publication;
 }
 
 function analysisCheckpoints(work, globs) {
@@ -846,66 +871,74 @@ function analysisCheckpoints(work, globs) {
                 !checkpointHead(manifest.head)
             )
                 continue;
-            candidates.push({ directory, artifactId: String(artifact.id), manifest });
+            candidates.push({
+                directory,
+                artifactId: String(artifact.id),
+                manifest,
+                head: manifest.head,
+            });
         }
     }
     return candidates;
 }
 
-function selectCheckpoint(candidates, scope, publication) {
-    if (publication.ambiguousOrigin) return null;
-    const eligible = candidates.filter(({ manifest }) => {
-        if (manifest.head === process.env.HEAD_SHA) {
-            const archived = validateScope(manifest.scope);
-            return (
-                archived.incremental === scope.incremental &&
-                archived.start === scope.start &&
-                archived.first === scope.first &&
-                JSON.stringify([...new Set(archived.paths)].sort()) ===
-                    JSON.stringify([...new Set(scope.paths)].sort())
-            );
-        }
-        validateScope(manifest.scope, manifest.head);
-        if (scope.incremental && manifest.head === scope.start) return true;
-        if (!isAncestor(publication.origin, manifest.head)) return false;
-        const old = reviewDiff(manifest.globs, manifest.scope, manifest.head);
-        if (old.ambiguousOrigin || old.origin !== publication.origin) return false;
-        const covered = new Set(manifest.scope.paths);
-        const prefix = reviewDiff(
-            manifest.globs,
-            { ...scope, start: publication.origin },
-            manifest.head,
+function coversAnalysisScope(manifest, scope, publication) {
+    if (manifest.head === process.env.HEAD_SHA) {
+        const archived = validateScope(manifest.scope);
+        return (
+            archived.incremental === scope.incremental &&
+            archived.start === scope.start &&
+            archived.first === scope.first &&
+            JSON.stringify([...new Set(archived.paths)].sort()) ===
+                JSON.stringify([...new Set(scope.paths)].sort())
         );
-        const intersection = reviewDiff(
-            manifest.globs,
-            {
-                ...scope,
-                start: publication.origin,
-                paths: scope.paths.filter((path) => covered.has(path)),
-            },
-            manifest.head,
-        );
-        return prefix.diff === intersection.diff;
-    });
+    }
+    validateScope(manifest.scope, manifest.head);
+    if (scope.incremental && manifest.head === scope.start) return true;
+    if (!isAncestor(publication.origin, manifest.head)) return false;
+    const old = reviewDiff(manifest.globs, manifest.scope, manifest.head);
+    if (old.ambiguousOrigin || old.origin !== publication.origin) return false;
+    const covered = new Set(manifest.scope.paths);
+    const prefix = reviewDiff(
+        manifest.globs,
+        { ...scope, start: publication.origin },
+        manifest.head,
+    );
+    const intersection = reviewDiff(
+        manifest.globs,
+        {
+            ...scope,
+            start: publication.origin,
+            paths: scope.paths.filter((path) => covered.has(path)),
+        },
+        manifest.head,
+    );
+    return prefix.diff === intersection.diff;
+}
+
+function furthestCheckpoint(eligible, ahead) {
     return eligible
         .filter(
-            ({ manifest }) =>
-                !eligible.some(
-                    (other) =>
-                        manifest.head !== other.manifest.head &&
-                        isAncestor(manifest.head, other.manifest.head),
-                ),
+            ({ head }) =>
+                !eligible.some((other) => head !== other.head && isAncestor(head, other.head)),
         )
-        .reduce(
-            (best, candidate) =>
-                !best || BigInt(candidate.artifactId) > BigInt(best.artifactId) ? candidate : best,
-            null,
-        );
+        .reduce((best, candidate) => (!best || ahead(candidate, best) ? candidate : best), null);
+}
+
+function selectCheckpoint(candidates, scope, publication) {
+    if (publication.ambiguousOrigin) return null;
+    return furthestCheckpoint(
+        candidates.filter(({ manifest }) => coversAnalysisScope(manifest, scope, publication)),
+        (candidate, best) => BigInt(candidate.artifactId) > BigInt(best.artifactId),
+    );
 }
 
 function readAnalysisArchive(directory, previousHead) {
     const manifest = readManifest(directory, 'analysis', settings(), { previousHead });
-    const publication = verifiedAnalysisDiff(manifest);
+    return readAnalysisPayloads(directory, manifest, verifiedAnalysisDiff(manifest));
+}
+
+function readAnalysisPayloads(directory, manifest, publication) {
     if (JSON.stringify(manifest.instructionPaths) !== JSON.stringify(settings().instructionPaths))
         throw new Error('Shared instruction sources changed.');
     const report = readFileSync(join(directory, reportName), 'utf8');
@@ -1070,6 +1103,12 @@ function discoverInstructions(work, trusted, provider = 'primary') {
             throw new Error(`Native instruction source matched no trusted file: ${glob}`);
         settings().instructionPatterns.push(glob);
     }
+    return (
+        entries
+            .filter((entry) => entry.type === 'document')
+            .findLast((entry) => typeof entry.info.model === 'string')?.info.model ??
+        openCodeDefaults(provider).model
+    );
 }
 
 export function openCodeReviewPrompt(evidence, mission = '') {
@@ -1325,7 +1364,7 @@ function prAgentAttempt(provider, work, prepared, improve = false) {
     };
 }
 
-async function reviewStage(name, run, waitForRetry) {
+async function reviewStage(name, run, { waitForRetry, assertCurrent = assertRevision } = {}) {
     const env = process.env;
     const started = Date.now();
     const result = await runReviewStage(
@@ -1336,13 +1375,13 @@ async function reviewStage(name, run, waitForRetry) {
         },
         (provider, reason) => {
             if (reason) summary(`${name}: switching to OpenRouter after ${reason}.`);
-            assertRevision();
+            assertCurrent();
             summary(`${name} started via ${provider}.`);
             return run(provider);
         },
     );
     if (!result.ok) {
-        if (waitForRetry && result.retryable) {
+        if (waitForRetry && result.retryable && env.GITHUB_OUTPUT) {
             output({ state: 'retryable' });
             summary(retrySynthesis);
         }
@@ -1365,7 +1404,9 @@ async function reviewStage(name, run, waitForRetry) {
 }
 
 function reviewDirectory() {
-    return mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), 'reviewrelay-review-'));
+    return mkdtempSync(
+        join(localWork ?? process.env.RUNNER_TEMP ?? tmpdir(), 'reviewrelay-review-'),
+    );
 }
 
 function archiveAnalysis(work, { report, session }, metadata) {
@@ -1399,6 +1440,254 @@ function publishedReviews() {
                 ? firstLine === marker
                 : !firstLine.startsWith('<!-- reviewrelay:stream:');
         });
+}
+
+async function analyzeReview(
+    work,
+    { inspection, evidence, session },
+    { assertCurrent, onStart } = {},
+) {
+    const diffPath = join(work, 'pr.diff');
+    writeFileSync(diffPath, inspection.diff);
+    const trusted = join(work, 'trusted');
+    mkdirSync(trusted);
+    checkoutFiles(
+        process.env.BASE_SHA,
+        trusted,
+        join(work, 'trusted-index'),
+        (name) => !privateEnv.test(name),
+    );
+    execute('git', ['init', '--quiet', '--template=', trusted]);
+    const model = discoverInstructions(work, trusted);
+    if (
+        process.env.MANUAL === 'true' &&
+        (settings().manualFallback || process.env.FALLBACK_ENABLED === 'true')
+    )
+        discoverInstructions(work, trusted, 'fallback');
+    const snapshot = prepareSnapshot(work, diffPath, evidence);
+    onStart?.(model);
+    return reviewStage(
+        'OpenCode',
+        (provider) => openCodeAttempt(provider, work, { snapshot, evidence, session }),
+        { assertCurrent },
+    );
+}
+
+async function synthesizeReview(
+    work,
+    { diff, excludedFiles, excludedPaths, report, scope },
+    { assertCurrent, onStart, waitForRetry } = {},
+) {
+    const input = join(work, 'input');
+    mkdirSync(input);
+    writeFileSync(join(input, 'pr.diff'), diff);
+    writeFileSync(join(input, reportName), report);
+    onStart?.();
+    const result = await reviewStage(
+        'PR-Agent /review',
+        (provider) =>
+            prAgentAttempt(provider, work, {
+                input,
+                scope,
+                excludedPaths,
+                guidance: reviewGuidance(settings().reviewMission),
+            }),
+        { waitForRetry, assertCurrent },
+    );
+    const body = redactReviewSecrets(
+        excludedFiles
+            ? `${result.report}\n\nReview scope: ${excludedFiles} files excluded from the primary diff by the configured review globs.`
+            : result.report,
+    );
+    return { result, body };
+}
+
+function analysisCoverage(globs, scope, publication) {
+    return {
+        globs,
+        scope,
+        instructionPaths: settings().instructionPaths,
+        diffSha256: digest(publication.diff),
+        diffOrigin: publication.origin,
+    };
+}
+
+function prepareAnalysis(globs, scope, publication, checkpoint) {
+    const delta =
+        checkpoint && reviewDiff(globs, { start: checkpoint.source.head, paths: scope.paths });
+    return {
+        inspection: delta && settings().analysisResumeMode === 'delta' ? delta : publication,
+        evidence: checkpoint && {
+            publicationDiff: 'reviewrelay-publication.diff',
+            checkpointEvidence: 'reviewrelay-checkpoint.json',
+            diff: publication.diff,
+            report: checkpoint.report,
+            changedPaths: delta.changedPaths,
+        },
+        session: checkpoint?.session,
+    };
+}
+
+function readLocalAnalysis(directory, manifest) {
+    if (
+        !manifest.execution ||
+        (manifest.checkpoint !== null &&
+            (!validLocalAnalysisSource(manifest.checkpoint) ||
+                manifest.checkpoint.head === manifest.head ||
+                !isAncestor(manifest.checkpoint.head, manifest.head)))
+    )
+        throw new Error('Invalid local analysis execution or checkpoint provenance.');
+    const publication = verifiedPublicationDiff(manifest);
+    verifyInspectionDiff(manifest, publication);
+    return {
+        ...readAnalysisPayloads(directory, manifest, publication),
+        source: { head: manifest.head, key: manifest.producer.key },
+    };
+}
+
+export async function reviewLocally({ config, cache, work, assertCurrent, started }) {
+    configuration = config;
+    localWork = work;
+    const {
+        GITHUB_REPOSITORY: repository,
+        PR_NUMBER: number,
+        BASE_SHA: base,
+        HEAD_SHA: head,
+    } = process.env;
+    summary(
+        `Review ${repository}#${number}, stream ${config.reviewId ?? 'default'}, base ${base}, head ${head}. Fallback: ${config.manualFallback ? 'enabled' : 'disabled'}.`,
+    );
+    assertCurrent();
+    const globs = validateReviewGlobs(config.excludeGlobs);
+    const full = reviewDiff(globs);
+    let native;
+    try {
+        native = nativeScope(work, full.excludedPaths, true);
+    } catch (error) {
+        assertCurrent();
+        throw error;
+    }
+    const { scope, model } = native;
+    if (scope.incremental || scope.first !== null)
+        throw new Error('PR-Agent did not return the required complete local scope.');
+    const publication = reviewDiff(globs, scope);
+    if (!publication.diff.trim()) {
+        assertCurrent();
+        summary('No changes match the review scope. No model was invoked.');
+        return;
+    }
+    const preparation = (performance.now() - started) / 1_000;
+    const safeModel = (value) =>
+        redactReviewSecrets(stripVTControlCharacters(String(value)).replace(/\s+/g, ' '));
+    summary(`Prepared review in ${preparation.toFixed(2)}s. PR-Agent model: ${safeModel(model)}.`);
+    const coverage = analysisCoverage(globs, scope, publication);
+    const checkpoints = openLocalAnalysisCache(cache, config, scope, coverage.diffSha256);
+    const analysisStarted = performance.now();
+    const analysis = await checkpoints.lock(async () => {
+        assertCurrent();
+        const exact = checkpoints.exact();
+        if (exact) {
+            const { manifest, report, source } = checkpoints.read(exact, readLocalAnalysis);
+            summary(
+                `Reusing verified OpenCode analysis for ${source.head} without another model invocation.`,
+            );
+            return { report, mode: 'same-head', execution: manifest.execution, checkpoint: source };
+        }
+        const selected = publication.ambiguousOrigin
+            ? null
+            : furthestCheckpoint(
+                  checkpoints.ancestors(checkpointHead, (manifest) =>
+                      coversAnalysisScope(manifest, scope, publication),
+                  ),
+                  (candidate, best) => candidate.key > best.key,
+              );
+        const checkpoint = selected ? checkpoints.read(selected, readLocalAnalysis) : null;
+        const mode = checkpoint ? config.analysisResumeMode : 'complete';
+        summary(
+            checkpoint
+                ? `Resuming OpenCode with ${mode} inspection from ${checkpoint.source.head}.`
+                : 'No compatible local checkpoint. Starting complete OpenCode analysis.',
+        );
+        const prepared = prepareAnalysis(globs, scope, publication, checkpoint);
+        const result = await analyzeReview(reviewDirectory(), prepared, {
+            assertCurrent,
+            onStart: (model) => summary(`OpenCode model: ${safeModel(model)}.`),
+        });
+        const report = `${redactReviewSecrets(result.report)}\n`;
+        const source = checkpoints.save(
+            { report, session: result.session },
+            {
+                ...coverage,
+                sessionId: result.sessionId,
+                execution: result.execution,
+                inspection: {
+                    start: prepared.inspection.origin,
+                    diffSha256: digest(prepared.inspection.diff),
+                },
+                checkpoint: checkpoint?.source ?? null,
+            },
+        );
+        summary(`Saved verified OpenCode checkpoint ${source.key}.`);
+        return {
+            report,
+            mode,
+            execution: result.execution,
+            checkpoint: checkpoint?.source ?? null,
+        };
+    });
+    const analysisSeconds = (performance.now() - analysisStarted) / 1_000;
+    const { report, ...analysisProvenance } = analysis;
+    const { result, body } = await synthesizeReview(
+        reviewDirectory(),
+        { ...publication, report, scope },
+        { assertCurrent },
+    );
+    const output = localReportsDirectory(cache);
+    const markdown = join(output, 'review.md');
+    const json = join(output, 'review.json');
+    const provenance = {
+        repository,
+        number: Number(number),
+        reviewId: config.reviewId,
+        base,
+        head,
+        scope,
+        diff: { origin: publication.origin, sha256: digest(publication.diff) },
+        timingSeconds: {
+            preparation,
+            analysis: analysisSeconds,
+            synthesis: result.execution.seconds,
+        },
+        analysis: analysisProvenance,
+        synthesis: result.execution,
+    };
+    const annex = config.includeAnalysisReport
+        ? `\n\n<details>\n<summary>OpenCode analysis report</summary>\n\n${report.replace(/<\/?details\b[^>]*>/gi, (tag) => tag.replaceAll('<', '&lt;'))}\n\n</details>`
+        : '';
+    const details = config.includePipelineDetails
+        ? `\n\nOpenCode analysis: ${analysis.mode}. Preparation: ${preparation.toFixed(2)}s. Analysis including checkpoint lookup and lock: ${analysisSeconds.toFixed(2)}s. Synthesis: ${result.execution.seconds.toFixed(2)}s.`
+        : '';
+    writeFileSync(
+        markdown,
+        `${body}\n\nReviewed ${repository}#${number} at head \`${head}\` against base \`${base}\`.${annex}${details}\n`,
+        { mode: 0o600 },
+    );
+    writeFileSync(
+        json,
+        `${redactReviewSecrets(JSON.stringify({ ...provenance, result: result.structured }, null, 2))}\n`,
+        { mode: 0o600 },
+    );
+    try {
+        assertCurrent();
+    } catch (error) {
+        throw new Error(
+            `${error.message}\nReports for frozen head ${head} were saved as ${markdown} and ${json}. They could not be verified as current.`,
+            { cause: error },
+        );
+    }
+    summary(
+        `Local analysis including checkpoint lookup and lock: ${analysisSeconds.toFixed(2)}s. Synthesis: ${result.execution.seconds.toFixed(2)}s.\nMarkdown: ${markdown}\nJSON: ${json}`,
+    );
 }
 
 async function analyze() {
@@ -1439,13 +1728,7 @@ async function analyze() {
         return;
     }
     const checkpoint = selected ? readCheckpoint(selected) : null;
-    const coverage = {
-        globs,
-        scope,
-        instructionPaths: settings().instructionPaths,
-        diffSha256: digest(publication.diff),
-        diffOrigin: publication.origin,
-    };
+    const coverage = analysisCoverage(globs, scope, publication);
     if (checkpoint?.source.head === process.env.HEAD_SHA) {
         assertRevision();
         const reusedAnalysis = checkpoint.manifest.reusedAnalysis ?? checkpoint.source;
@@ -1470,41 +1753,14 @@ async function analyze() {
         summary(
             'No compatible archived OpenCode session with usable history and coverage is available; starting a complete review.',
         );
-    const delta =
-        checkpoint && reviewDiff(globs, { start: checkpoint.source.head, paths: scope.paths });
-    const inspection = delta && settings().analysisResumeMode === 'delta' ? delta : publication;
-    const evidence = checkpoint && {
-        publicationDiff: 'reviewrelay-publication.diff',
-        checkpointEvidence: 'reviewrelay-checkpoint.json',
-        diff: publication.diff,
-        report: checkpoint.report,
-        changedPaths: delta.changedPaths,
-    };
-    const diffPath = join(work, 'pr.diff');
-    writeFileSync(diffPath, inspection.diff);
-    const trusted = join(work, 'trusted');
-    mkdirSync(trusted);
-    checkoutFiles(
-        process.env.BASE_SHA,
-        trusted,
-        join(work, 'trusted-index'),
-        (name) => !privateEnv.test(name),
-    );
-    execute('git', ['init', '--quiet', '--template=', trusted]);
-    discoverInstructions(work, trusted);
-    if (
-        process.env.MANUAL === 'true' &&
-        (settings().manualFallback || process.env.FALLBACK_ENABLED === 'true')
-    )
-        discoverInstructions(work, trusted, 'fallback');
-    const snapshot = prepareSnapshot(work, diffPath, evidence);
-    updateReviewCheck(
-        'OpenCode analysis',
-        'Inspecting the diff and verifying findings against the pinned source.',
-    );
-    const result = await reviewStage('OpenCode', (provider) =>
-        openCodeAttempt(provider, work, { snapshot, evidence, session: checkpoint?.session }),
-    );
+    const prepared = prepareAnalysis(globs, scope, publication, checkpoint);
+    const result = await analyzeReview(work, prepared, {
+        onStart: () =>
+            updateReviewCheck(
+                'OpenCode analysis',
+                'Inspecting the diff and verifying findings against the pinned source.',
+            ),
+    });
     archiveAnalysis(
         work,
         { report: `${redactReviewSecrets(result.report)}\n`, session: result.session },
@@ -1512,7 +1768,10 @@ async function analyze() {
             ...coverage,
             sessionId: result.sessionId,
             execution: result.execution,
-            inspection: { start: inspection.origin, diffSha256: digest(inspection.diff) },
+            inspection: {
+                start: prepared.inspection.origin,
+                diffSha256: digest(prepared.inspection.diff),
+            },
             checkpoint: checkpoint?.source ?? null,
             reusedAnalysis: null,
         },
@@ -1532,34 +1791,22 @@ async function synthesize() {
         reusedAnalysis,
     } = restoreReport(process.env.OPENCODE_REPORT_DIR);
     const work = reviewDirectory();
-    const input = join(work, 'input');
-    mkdirSync(input);
-    writeFileSync(join(input, 'pr.diff'), diff);
-    writeFileSync(join(input, reportName), report);
-    updateReviewCheck(
-        'PR-Agent synthesis',
-        'Checking the archived OpenCode report against the pinned diff.',
-    );
-    const result = await reviewStage(
-        'PR-Agent /review',
-        (provider) =>
-            prAgentAttempt(provider, work, {
-                input,
-                scope,
-                excludedPaths,
-                guidance: reviewGuidance(settings().reviewMission),
-            }),
-        async () => {
-            summary(
-                'The primary provider reported a temporary overload or rate limit. Retrying synthesis in 30 seconds.',
-            );
-            await delay(30_000);
+    const { result, body } = await synthesizeReview(
+        work,
+        { diff, excludedFiles, excludedPaths, report, scope },
+        {
+            onStart: () =>
+                updateReviewCheck(
+                    'PR-Agent synthesis',
+                    'Checking the archived OpenCode report against the pinned diff.',
+                ),
+            waitForRetry: async () => {
+                summary(
+                    'The primary provider reported a temporary overload or rate limit. Retrying synthesis in 30 seconds.',
+                );
+                await delay(30_000);
+            },
         },
-    );
-    const body = redactReviewSecrets(
-        excludedFiles
-            ? `${result.report}\n\nReview scope: ${excludedFiles} files excluded from the primary diff by the configured review globs.`
-            : result.report,
     );
     const reports = join(work, 'reports');
     mkdirSync(reports);
